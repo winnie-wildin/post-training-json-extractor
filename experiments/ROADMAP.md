@@ -13,6 +13,18 @@ branches merged quickly. I use `git worktree` only when I'm editing code in two 
 - Training writes `run_config.json` next to each checkpoint.
 - `RESULTS.md` is the single results log.
 
+## Phase 0.5: API baselines and cost (next)
+Answer "why not just call an API?" on the same 130 records and the same scorer.
+- **Baselines**: one cheap API tier (a mini/flash-class model or GLM 5.2) and one frontier model, both in their native
+  structured-output / JSON-schema mode.
+- **Cost per 1,000 documents**, a new column next to latency.
+  - API models: measured input and output tokens × list price.
+  - Self-hosted models: GPU $/hour × measured batch throughput on one RTX PRO 6000. State the GPU price used.
+- **Accuracy vs cost chart**: every model is a point, with latency shown as point size or label. It goes near the top of
+  the README. If a frontier model is more accurate, the result is stated as a share of frontier accuracy at a given
+  cost and latency.
+- It's inference only, so the API calls for 130 records cost little.
+
 ## Phase 1: a real held-out test set (blocks the data-mix axis)
 The current 130 records are the only non-synthetic evaluation. A second, real, out-of-distribution test set is
 needed before the data-mixture results mean anything.
@@ -51,7 +63,8 @@ Hypothesis: the model is good at finding rows and bad at adding them up, so let 
 - `infer-single`: the current single JSON pass (baseline).
 - `infer-evidence`: an extra schema field listing the matching rows, generated before the total. Guided decoding
   generates fields in schema order, so the list acts as a scratchpad inside the JSON.
-- `infer-hybrid`: the model extracts normalised rows, and Python computes the totals.
+- `infer-hybrid`: the model extracts normalised rows, and Python computes the totals. **Run this first.** It
+  needs no training and goes straight at the weakest category (bank statements, 61.5).
 - Report accuracy and p95 latency for each. Note that evidence and hybrid change the output contract, so they are a
   production comparison, not a drop-in replacement for the benchmark setting.
 
@@ -77,9 +90,10 @@ Hypothesis: the model is good at finding rows and bad at adding them up, so let 
   - A hosted demo that highlights where each value came from in the document.
 
 ## Order
-1. Phase 1 test set, which is cheap and needs no GPU.
-2. Axis C, which is inference only and cheap.
-3. Axis B smoke test, then Axis A, running in parallel on Modal.
-4. Phase 3: public benchmarks and the long-context test first (inference only), then distilled data, 2B/4B training
+1. Phase 0.5: API baselines, cost per 1k documents, accuracy-vs-cost chart.
+2. Axis C `infer-hybrid` on bank statements (inference only), then the other Axis C variants.
+3. Phase 1 test set, which is cheap and needs no GPU.
+4. Axis B smoke test, then Axis A, running in parallel on Modal.
+5. Phase 3: public benchmarks and the long-context test first (inference only), then distilled data, 2B/4B training
    and packaging.
-5. Any cleanup into a modular `training/` / `evaluation/` layout once an RL training script exists.
+6. Any cleanup into a modular `training/` / `evaluation/` layout once an RL training script exists.
