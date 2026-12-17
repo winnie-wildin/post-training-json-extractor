@@ -2,7 +2,9 @@
 
 Data: upload train/val jsonl to the extract-runs volume first.
 Usage:
-  modal run --detach train_modal.py --run-name lora_v1 --train data/train_v1.jsonl --epochs 2
+  modal run --detach train_modal.py --run-name lora_v1 --train-file data/train_v1.jsonl --epochs 2
+  modal run train_modal.py --run-name lora_v4s --train-file data/train_v4s.jsonl --epochs 1 --lr 3e-5 \
+      --init /runs/ckpt/lora_v3          # continue from v3
 Output: /runs/ckpt/<run-name> (merged bf16 weights + tokenizer/processor), loadable by vLLM.
 """
 import json
@@ -196,5 +198,7 @@ def fix(run_name: str):
 
 
 @app.local_entrypoint()
-def main(run_name: str, train_file: str, epochs: float = 2.0, lr: float = 1e-4, rank: int = 32, max_steps: int = -1):
-    print(train.remote(run_name, train_file, epochs=epochs, lr=lr, rank=rank, max_steps=max_steps))
+def main(run_name: str, train_file: str, epochs: float = 2.0, lr: float = 1e-4, rank: int = 32, max_steps: int = -1,
+         init: str = ""):
+    """--init /runs/ckpt/<run> continues from a merged checkpoint (e.g. v3) instead of the base model."""
+    print(train.remote(run_name, train_file, epochs=epochs, lr=lr, rank=rank, max_steps=max_steps, init=init))

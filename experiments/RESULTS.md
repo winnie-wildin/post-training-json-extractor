@@ -25,6 +25,7 @@ Columns:
 | `api-glm-5.2` | sft-v3 | - | API, no reasoning, strict JSON schema | 89.5 | 68.4 | 55.1 | 54.2 | 24.0 / 45.9 | 1.40 s | - | $3.56 | OpenRouter, 8 concurrent |
 | `api-gpt-6-luna` | sft-v3 | - | API, no reasoning, strict JSON schema | 89.4 | 71.6 | 52.2 | 58.0 | 17.5 / 38.2 | 1.57 s | - | $0.70 | level with v3 on mean accuracy |
 | `api-gpt-6.2-sol` | sft-v3 | - | API, default reasoning | 100 | 96.7 | 56.4 | 95.8 | 17.3 / 33.1 | 4.75 s | 18.28 s | $17.96 | reasoning solves statement totals |
+| `sft-v4s` | sft-v3 | 1.25k: 450 synth receipts, 300 CORD train, 500 regenerated docs; date-format instructions varied | continue from v3, 1 ep, lr 3e-5 (12 min train) | 90.4 | 74.3 | 48.5 | 62.7 | 16.3 / 31.5 | - | - | - | smoke run for v4; no regression on the main eval |
 | `infer-hybrid` | sft-v3 | - | v3, pass 1 lists rows, code computes figures, pass 2 fills schema (statements only) | 90.1 | 78.8 | 48.0 | 71.3 | 14.0 / 28.5 | 58.6 s (statements) | 67.0 s (n=4) | ~$5.3 per 1k statements | +9.8 on statements; pass 1 writes ~7.6k tokens per statement |
 
 `infer-hybrid` notes (`hybrid_modal.py`):
@@ -52,6 +53,7 @@ eval). Never used for training. Scores are per-record mean leaf value EM / value
 |---|---|---|---|---|---|
 | `real-zs-qwen3.5-4b` | - | 80.5 / 95.6 | 63.3 / 63.5 | 0.71 s | anchor |
 | `real-sft-v3` | real-zs-qwen3.5-4b | 54.3 / 89.1 | 76.3 / 74.9 | 0.63 s | better on item lines, worse on SROIE |
+| `real-sft-v4s` | real-sft-v3 | 82.6 / 95.1 | 88.2 / 86.2 | 0.62 s | SROIE never trained on; CORD train split (deduplicated) was |
 
 SROIE per field (exact match), v3 vs base: company 88 vs 86, **date 5 vs 97**, address 43 vs 50, total 81 vs 89.
 - v3 rewrites every date to ISO (`15/01/2019` → `2019-01-15`) even though the schema says "exactly as printed", and
@@ -59,3 +61,15 @@ SROIE per field (exact match), v3 vs base: company 88 vs 86, **date 5 vs 97**, a
   date-format instructions. Fix: vary date-format instructions in the training schemas (as printed / ISO / other).
 - v3 sometimes returns the cash tendered instead of the total. The training receipts/invoices rarely carry a
   cash/change block next to the total.
+
+SROIE per field (exact match), v4s vs v3 vs base: company 89 / 88 / 86, **date 98 / 5 / 97**, address 48 / 43 / 50,
+**total 95 / 81 / 89**.
+- `sft-v4s` changes the data, not the method. Date fields in its training schemas ask for ISO (~45%), "exactly as
+  printed" (~25%) or a named pattern such as DD/MM/YY (~25%), and the answer follows the request
+  (`gen/common.py`, `--vary-formats`). Synthetic receipts (`gen/receipt.py`) put the total next to subtotal, tax,
+  rounding, cash tendered and change. 300 records come from the CORD v2 *train* split (`build_real_train.py`).
+- SROIE's train split was deliberately not used, so the SROIE gain is transfer to an unseen receipt source: the model
+  now follows the requested date format instead of a format prior. It is also above the zero-shot base (82.6 vs 80.5).
+- CORD is no longer a fully out-of-distribution test for v4s, because its train split was in the mix. 22 train
+  receipts that were exact or near copies (>80% word overlap) of test receipts were removed first.
+- The main eval did not regress (every date field there asks for ISO): 90.4 / 74.3 / 48.5 vs 90.1 / 73.9 / 48.0.

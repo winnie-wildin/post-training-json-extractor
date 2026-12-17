@@ -32,7 +32,8 @@ needed before the data-mixture results mean anything.
   totals), and AMI (real meetings with human summaries and action items).
 - Fix the schemas and labels for these test sets once, and never train on them.
 - First finding: v3 is worse than the base model on SROIE (54.3 vs 80.5 EM) because it rewrites every date to ISO
-  despite "exactly as printed". Synthetic training data must vary date-format instructions.
+  despite "exactly as printed". Synthetic training data must vary date-format instructions. **Fixed in `sft-v4s`**:
+  SROIE 54.3 → 82.6 EM (dates 5% → 98%) without training on SROIE.
 - AMI is not used yet: the main eval's 15 meetings already come from AMI, so a meeting test set needs a different
   source (or AMI meetings that are provably not in the eval).
 - Limitation: there's no public dataset of real Indian bank statements with labels. Statement aggregation will keep
@@ -97,7 +98,8 @@ Hypothesis: the model is good at finding rows and bad at adding them up, so let 
 ## Order
 1. ~~Phase 0.5: API baselines, cost per 1k documents, accuracy-vs-cost chart.~~ Done.
 2. ~~Axis C `infer-hybrid` on bank statements.~~ Done (+9.8 on statements, slow). Per-page rows next.
-3. ~~Phase 1 receipt test sets.~~ Done. Fix the date-format regression in the next data mix.
+3. ~~Phase 1 receipt test sets.~~ Done. ~~Fix the date-format regression in the next data mix.~~ Done in `sft-v4s`.
+   Next: the full v4 run (from the base or v2, bigger mix) to check the smoke result holds at full scale.
 4. Axis B smoke test, then Axis A, running in parallel on Modal.
 5. Phase 3: public benchmarks and the long-context test first (inference only), then distilled data, 2B/4B training
    and packaging.

@@ -111,6 +111,26 @@ def _qty(x):
     return float(m.group().replace(",", ".")) if m else None
 
 
+def cord_context(g):
+    """OCR text of a CORD receipt: words grouped by row_id, rows top to bottom, words left to right."""
+    rows = defaultdict(list)
+    for line in g["valid_line"]:
+        for w in line["words"]:
+            q = w["quad"]
+            rows[w["row_id"]].append(((q["y1"] + q["y3"]) / 2, q["x1"], w["text"]))
+    ordered = sorted(rows.values(), key=lambda ws: sum(w[0] for w in ws) / len(ws))
+    return "\n".join(" ".join(t for _, _, t in sorted(ws, key=lambda w: w[1])) for ws in ordered)
+
+
+def cord_menu(gp):
+    menu = gp.get("menu", [])
+    return [menu] if isinstance(menu, dict) else menu
+
+
+def cord_name(m):
+    return m.get("nm") if isinstance(m.get("nm"), str) else " ".join(m.get("nm") or [])
+
+
 def build_cord():
     p = hf_hub_download("naver-clova-ix/cord-v2", "data/test-00000-of-00001-9c204eb3f4e11791.parquet",
                         repo_type="dataset")
@@ -118,18 +138,10 @@ def build_cord():
     recs = []
     for i, g in enumerate(pd.read_parquet(p, columns=["ground_truth"]).ground_truth):
         g = json.loads(g)
-        rows = defaultdict(list)
-        for line in g["valid_line"]:
-            for w in line["words"]:
-                q = w["quad"]
-                rows[w["row_id"]].append(((q["y1"] + q["y3"]) / 2, q["x1"], w["text"]))
-        ordered = sorted(rows.values(), key=lambda ws: sum(w[0] for w in ws) / len(ws))
-        ctx = "\n".join(" ".join(t for _, _, t in sorted(ws, key=lambda w: w[1])) for ws in ordered)
+        ctx = cord_context(g)
         gp = g["gt_parse"]
-        menu = gp.get("menu", [])
-        menu = [menu] if isinstance(menu, dict) else menu
-        items = [{"name": m.get("nm") if isinstance(m.get("nm"), str) else " ".join(m.get("nm") or []),
-                  "quantity": _qty(m.get("cnt")), "price": _idr(m.get("price"))} for m in menu if m.get("nm")]
+        items = [{"name": cord_name(m), "quantity": _qty(m.get("cnt")), "price": _idr(m.get("price"))}
+                 for m in cord_menu(gp) if m.get("nm")]
         st, tot = gp.get("sub_total") or {}, gp.get("total") or {}
         gt = {"items": items, "subtotal": _idr(st.get("subtotal_price")), "tax": _idr(st.get("tax_price")),
               "service_charge": _idr(st.get("service_price")), "total": _idr(tot.get("total_price")),

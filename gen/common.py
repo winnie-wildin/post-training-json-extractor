@@ -13,6 +13,8 @@ import random
 import re
 from dataclasses import dataclass, field
 
+VARY_FORMATS = False  # set True (build_data.py --vary-formats) for v4-style data
+
 NULL_SUFFIX = "Use null if the document does not state it."
 SUFFIX = {
     "number": "Give a JSON number without currency symbols, units or thousands separators. " + NULL_SUFFIX,
@@ -45,6 +47,8 @@ class Field:
     # kind == "array": list of objects. `items` = [(names, desc, kind), ...] describing each object's fields;
     # `value` = list of dicts keyed by each item field's names[0], in DOCUMENT ORDER. Empty list if none.
     items: list | None = None
+    # for dates: the exact string printed in the document, if known (used by "as printed" instructions)
+    printed: str | None = None
 
 
 GROUP_DESC = {
@@ -114,24 +118,116 @@ def fmt_date(d: dt.date, rng: random.Random, fmt: str | None = None) -> str:
     return s
 
 
-def _leaf(kind, desc, val):
+# ---------- format instructions ----------
+# v3 only ever saw "ISO 8601 (YYYY-MM-DD)" for dates, so it learned to ignore the instruction and always
+# write ISO. FormatPlan varies the requested format per record, and the ground truth follows the request.
+EXPLICIT_DATE = [("DD/MM/YYYY", "%d/%m/%Y"), ("MM/DD/YYYY", "%m/%d/%Y"), ("DD-MM-YYYY", "%d-%m-%Y"),
+                 ("DD.MM.YYYY", "%d.%m.%Y"), ("YYYY/MM/DD", "%Y/%m/%d"), ("DD/MM/YY", "%d/%m/%y"),
+                 ("DD MMM YYYY (for example 05 Mar 2026)", "%d %b %Y"),
+                 ("Month D, YYYY (for example March 5, 2026)", "MDY_LONG")]
+EXPLICIT_PHRASE = ["Format it as {p}.", "Write it as {p}.", "Use the format {p}.", "Give it in {p} format."]
+PRINTED_PHRASE = ["Copy it exactly as printed in the document, without any time.",
+                  "Exactly as written in the document (do not reformat it), without the time.",
+                  "As it appears in the document, not reformatted, without the time."]
+ISO_PHRASE = ["ISO 8601 (YYYY-MM-DD).", "ISO 8601 (YYYY-MM-DD).", "ISO 8601 format (YYYY-MM-DD)."]
+# formats the generators print dates in; "%e" marks a day without the leading zero
+_SEEN_FMTS = sorted({*DATE_FMTS, "%d %b %Y", "%d/%m/%Y", "%d-%m-%Y", "%d-%b-%Y", "%d.%m.%Y", "%d %B %Y", "%b %d, %Y",
+                     "%B %d, %Y", "%d-%b-%y", "%d/%m/%y", "%Y-%m-%d", "%m/%d/%Y", "%d %b, %Y", "%e %B %Y", "%e %b %Y",
+                     "%b %e, %Y", "%B %e, %Y", "%e/%m/%Y", "%d/%m/%Y", "%d-%m-%y", "%d.%m.%y", "%Y/%m/%d",
+                     "%d %b %y", "%e-%b-%Y", "%d%b%Y"})
+
+
+def _strf(d, f):
+    if f == "MDY_LONG":
+        return f"{d.strftime('%B')} {d.day}, {d.year}"
+    return d.strftime(f.replace("%e", str(d.day)))
+
+
+def printed_forms(d: dt.date, text: str) -> set[str]:
+    """Distinct renderings of date d that occur in text (as whole tokens, case-insensitive)."""
+    out = set()
+    for f in _SEEN_FMTS:
+        s = _strf(d, f)
+        for m in re.finditer(r"(?<![0-9A-Za-z])" + re.escape(s) + r"(?![0-9])", text, re.I):
+            out.add(text[m.start():m.end()])
+    # a match that is only part of a longer match is the same printing, not a second one
+    return {s for s in out if not any(s != o and s in o for o in out)}
+
+
+def _to_date(v):
+    if isinstance(v, dt.datetime):
+        return v.date()
+    if isinstance(v, dt.date):
+        return v
+    if isinstance(v, str):
+        try:
+            return dt.date.fromisoformat(v)
+        except ValueError:
+            return None
+    return None
+
+
+class FormatPlan:
+    """Per-record choice of how dates (and occasionally strings) must be written."""
+
+    def __init__(self, rng: random.Random, context: str, source_category: str, plain: bool = False):
+        self.rng, self.context = rng, context
+        modes = ["iso", "printed", "explicit"]
+        w = [1, 0, 0] if plain else ([0.55, 0.0, 0.45] if source_category == "call" else [0.45, 0.30, 0.25])
+        self.mode = rng.choices(modes, weights=w)[0]
+        self.explicit = rng.choice(EXPLICIT_DATE)
+        self.phrase = rng.choice(EXPLICIT_PHRASE)
+        self.pphrase = rng.choice(PRINTED_PHRASE)
+        self.iso_phrase = rng.choice(ISO_PHRASE)
+        self.upper_p = 0.0 if plain else 0.04
+
+    def date(self, f: "Field", desc: str, val):
+        """-> (description, value) for a date field."""
+        d = _to_date(val)
+        stem = re.sub(r"(\s+in|[,;:])\s*$", "", desc.rstrip()).rstrip(".")
+        if self.mode == "printed":
+            forms = {f.printed} if f.printed else (printed_forms(d, self.context) if d else set())
+            if val is None or len(forms) == 1:
+                return f"{stem}. {self.pphrase} {NULL_SUFFIX}", (next(iter(forms)) if val is not None else None)
+        if self.mode == "explicit" and (d or val is None):
+            p, fmt = self.explicit
+            return f"{stem}. {self.phrase.format(p=p)} {NULL_SUFFIX}", (_strf(d, fmt) if d else None)
+        return f"{desc} {self.iso_phrase} {NULL_SUFFIX}", iso(val)
+
+    def string(self, desc: str, val):
+        if (isinstance(val, str) and 2 < len(val) <= 40 and val.upper() != val
+                and not re.search(r"exactly|as (written|printed|said|shown)", desc, re.I)
+                and self.rng.random() < self.upper_p):
+            return desc + " Give it in capital letters.", val.upper()
+        return desc, val
+
+
+def _leaf(kind, desc, val, fx=None):
     f = Field(["x"], desc, kind, val)
-    return _schema_for(f, "x")
+    return _schema_for(f, "x", fx)
 
 
-def _array_schema(f: Field, rng, cname) -> tuple[dict, object]:
+def _array_schema(f: Field, rng, cname, fx=None) -> tuple[dict, object]:
     keys = [(rng.choice(names), names[0], d, k) for names, d, k in f.items]
+    saved = (fx.upper_p, fx.mode) if fx else None
+    if fx:
+        # one description covers every row: never vary casing inside arrays, and only ask for dates
+        # "as printed" if every row's date has exactly one printed form
+        fx.upper_p = 0.0
+        if fx.mode == "printed":
+            for obj in f.value or []:
+                for _, canon, _, k in keys:
+                    d = _to_date(obj.get(canon)) if k == "date" else None
+                    if d and len(printed_forms(d, fx.context)) != 1:
+                        fx.mode = "iso"
     props, order = {}, []
     for key, canon, d, k in keys:
-        sch, _ = _leaf(k, d, None)
+        sch, _ = _leaf(k, d, None, fx)
         props[cname(key)] = sch
         order.append((cname(key), canon, k, d))
-    vals = []
-    for obj in f.value or []:
-        o = {}
-        for key, canon, k, d in order:
-            o[key] = _leaf(k, d, obj.get(canon))[1]
-        vals.append(o)
+    vals = [{key: _leaf(k, d, obj.get(canon), fx)[1] for key, canon, k, d in order} for obj in f.value or []]
+    if fx:
+        fx.upper_p, fx.mode = saved
     desc = f.desc.rstrip()
     if not desc.endswith("."):
         desc += "."
@@ -140,19 +236,21 @@ def _array_schema(f: Field, rng, cname) -> tuple[dict, object]:
             "items": {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}}, vals
 
 
-def _schema_for(f: Field, name: str) -> tuple[dict, object]:
+def _schema_for(f: Field, name: str, fx: FormatPlan | None = None) -> tuple[dict, object]:
     t = {"number": "number", "integer": "integer", "string": "string", "date": "string", "boolean": "boolean"}[f.kind]
     desc = f.desc.rstrip()
-    if f.kind == "date":
-        desc = desc + " " + SUFFIX["date"]
-    else:
-        if not desc.endswith("."):
-            desc += "."
-        desc = desc + " " + SUFFIX[f.kind]
     val = f.value
     if f.kind == "date":
-        val = iso(val)
-    elif f.kind == "number":
+        if fx is None:
+            return {"type": [t, "null"], "description": desc + " " + SUFFIX["date"]}, iso(val)
+        desc, val = fx.date(f, desc, val)
+        return {"type": [t, "null"], "description": desc}, val
+    if not desc.endswith("."):
+        desc += "."
+    if f.kind == "string" and fx is not None:
+        desc, val = fx.string(desc, val)
+    desc = desc + " " + SUFFIX[f.kind]
+    if f.kind == "number":
         val = num(val)
     elif f.kind == "integer":
         val = None if val is None else int(val)
@@ -161,8 +259,14 @@ def _schema_for(f: Field, name: str) -> tuple[dict, object]:
 
 def build_record(fields: list[Field], rng: random.Random, *, context: str, question: str,
                  source_category: str, layout: str, n_min: int = 4, n_max: int = 13,
-                 must: list[str] | None = None) -> dict:
-    """Sample fields, assign names/nesting, return a practice-set style record."""
+                 must: list[str] | None = None, vary_formats: bool | None = None) -> dict:
+    """Sample fields, assign names/nesting, return a practice-set style record.
+
+    vary_formats: vary the requested date format (and rarely string casing) per record. Defaults to the
+    module-level VARY_FORMATS so existing generators pick it up without changes.
+    """
+    vary = VARY_FORMATS if vary_formats is None else vary_formats
+    fx = FormatPlan(rng, context, source_category, plain=not vary) if vary else None
     style = rng.choice(["snake", "camel"])
     k = rng.randint(n_min, min(n_max, len(fields)))
     pool = list(fields)
@@ -196,7 +300,7 @@ def build_record(fields: list[Field], rng: random.Random, *, context: str, quest
     used = set()
     for f in chosen:
         base = rng.choice(f.names)
-        sch, val = _array_schema(f, rng, cname) if f.kind == "array" else _schema_for(f, base)
+        sch, val = _array_schema(f, rng, cname, fx) if f.kind == "array" else _schema_for(f, base, fx)
         g = f.group
         if g and group_mode[g] == "nest":
             gname = cname(group_name[g])

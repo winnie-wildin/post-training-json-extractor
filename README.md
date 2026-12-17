@@ -53,8 +53,16 @@ Same prompt, same 130 records, same scorer, called through OpenRouter with stric
 | --- | --- | --- |
 | Qwen3.5-4B (zero-shot) | 80.5 / 95.6 | 63.3 / 63.5 |
 | Qwen3.5-4B + LoRA v3 | 54.3 / 89.1 | 76.3 / 74.9 |
+| Qwen3.5-4B + LoRA v4s | 82.6 / 95.1 | 88.2 / 86.2 |
 
-v3 is better on CORD's item lines but worse on SROIE, almost entirely because it rewrites dates to ISO (date accuracy 5% vs 97%) even when the schema asks for the date as printed. Every date in the synthetic training data is ISO, so this is a training-data gap that the next data mix has to fix.
+v3 was better on CORD's item lines but worse on SROIE, almost entirely because it rewrote dates to ISO (date accuracy 5% vs 97%) even when the schema asked for the date as printed. Every date in v3's synthetic training data was ISO, so it learned to ignore the format instruction.
+
+v4s is a 12-minute continued-SFT run from v3 on 1.25k records, with three changes:
+- Date fields in the training schemas ask for ISO, "exactly as printed" or a named pattern, and the answer follows the request.
+- Synthetic receipts put the total next to subtotal, tax, rounding, cash tendered and change.
+- 300 records come from CORD's train split.
+
+SROIE dates went 5% → 98% and SROIE totals 81% → 95%, with no SROIE data in training. The main 130-record eval held at 90.4 / 74.3 / 48.5. CORD's test score is no longer fully out-of-distribution for v4s; train receipts that duplicated or nearly duplicated test receipts were removed first.
 
 ## Error Analysis & Engineering Trade-offs
 
@@ -65,13 +73,14 @@ v3 is better on CORD's item lines but worse on SROIE, almost entirely because it
 
 ## Synthetic Data & Schema Design
 
-Generators in `gen/` construct both the source document and the target JSON from shared structured state, so derived fields (line totals, GST splits, filtered sums, counts above thresholds, post-edit order states) are exact by construction. Schemas vary casing (`snake_case` vs. `camelCase`), field synonyms, nesting structure, and field descriptions to prevent brittle schema memorization, and every output is validated against its schema.
+Generators in `gen/` construct both the source document and the target JSON from shared structured state, so derived fields (line totals, GST splits, filtered sums, counts above thresholds, post-edit order states) are exact by construction. Schemas vary casing (`snake_case` vs. `camelCase`), field synonyms, nesting structure, and field descriptions to prevent brittle schema memorization, and every output is validated against its schema. With `--vary-formats`, date fields ask for ISO, "exactly as printed" or a named pattern (DD/MM/YY, MM/DD/YYYY, ...), and the ground truth follows the request.
 
 | Module | Variants / Scope | Target Fields |
 | --- | --- | --- |
 | `gen/invoice.py` | 5 layouts (classic GST, ledger, modern, split tax, itemised) | Line items, GST splits, filtered totals, balance/amount due |
 | `gen/statement.py` | 4 layouts (narration table, debit/credit cols, Dr/Cr amounts, passbook) | UPI/ATM totals, threshold counts, max debit, masked accounts |
 | `gen/payslip.py` | 3 layouts | Earnings, deductions, LOP days, derived gross/net pay |
+| `gen/receipt.py` | 4 regions (IN, MY, ID, US), 4 item layouts, split label/value OCR lines | Items, subtotal, tax, rounding, total vs cash tendered and change |
 | `gen/email.py` | Multi-turn order threads | Final order state, cancelled/modified items, price updates |
 | `gen/call.py` | Order and support transcripts | Added/dropped items, issues/complaints, participants |
 
@@ -123,6 +132,15 @@ modal volume put extract-runs data/real/sroie.jsonl /real/sroie.jsonl
 modal volume put extract-runs data/real/cord.jsonl /real/cord.jsonl
 modal run baseline_modal.py --models /runs/ckpt/lora_v3 --extra real/sroie.jsonl,real/cord.jsonl --n-latency 40
 modal run hybrid_modal.py --model /runs/ckpt/lora_v3 --base-run runs/lora_v3.json
+
+# 6. Optional: the v4s smoke run (varied date formats, receipts, CORD train split), continued from v3
+python build_real_train.py
+python build_data.py v4s receipt=450 invoice=120 statement=120 email=100 call=100 payslip=60 \
+    --vary-formats --add data/train_cord.jsonl=300 --base 5500000
+modal volume put extract-runs data/train_v4s.jsonl /data/train_v4s.jsonl
+modal run train_modal.py::main --run-name lora_v4s --train-file data/train_v4s.jsonl --epochs 1 --lr 3e-5 \
+    --init /runs/ckpt/lora_v3
+modal run baseline_modal.py --models /runs/ckpt/lora_v4s --extra real/sroie.jsonl,real/cord.jsonl --n-latency 20
 ```
 
 ## Repository Layout
@@ -139,6 +157,7 @@ upload_modal.py     Checkpoint uploader for Hugging Face Hub
 api_eval.py         Same eval through OpenRouter (API baselines, reported cost)
 plot_cost.py        Builds assets/accuracy_vs_cost.png from eval/*/summary.json
 hybrid_modal.py     Two-pass statement extraction: model lists rows, code computes the figures
+build_real_train.py Training records from the CORD v2 train split (test duplicates removed)
 build_testsets.py   Builds the real held-out receipt test sets (SROIE, CORD) into data/real/
 spawn.py, poll.py   Detached Modal job launcher and status poller
 sob/                SOB scorer (evaluate.py, MIT license, from JigsawStack/sob)
