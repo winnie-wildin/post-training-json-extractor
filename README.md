@@ -1,0 +1,108 @@
+# post-training-json-extractor
+
+Post-training pipeline for **Qwen3.5-4B** (LoRA SFT, weight merging, and vLLM serving with Multi-Token Prediction) to extract structured JSON from noisy, long-context documents: GST invoices, bank statements, payslips, email threads, and call/meeting transcripts.
+
+The repo implements an end-to-end iteration loop: deterministic synthetic data generation with code-computed ground truth, LoRA fine-tuning on Modal, vLLM evaluation with the SOB exact-leaf scorer, and error-driven dataset expansion across v1 → v2 → v3.
+
+## Summary Results
+
+Exact leaf-level JSON value accuracy on [`interfaze-ai/system-one-extraction`](https://huggingface.co/datasets/interfaze-ai/system-one-extraction) (130 records: 30 emails as text; 35 invoices and 35 bank statements as OCR text; 15 phone calls and 15 meetings as transcripts). Evaluated with vLLM 0.34 on an RTX PRO 6000 using guided JSON decoding, `temperature=0`, and thinking disabled.
+
+| Model / Variant | Text | Image (OCR) | Audio (Transcript) | Median Latency |
+| --- | --- | --- | --- | --- |
+| NuExtract-2.0-8B (zero-shot) | 45.7 | 40.9 | 30.5 | 1.62 s |
+| Nemotron-Nano-9B-v2 (zero-shot) | 60.1 | 46.6 | 33.3 | 2.29 s |
+| Qwen3-8B (zero-shot) | 65.0 | 47.6 | 34.8 | 2.19 s |
+| Qwen3.5-4B (zero-shot) | 71.5 | 51.2 | 38.9 | 1.29 s |
+| Qwen3.5-2B + LoRA | 78.3 | 66.7 | 38.5 | 0.55 s |
+| Qwen3.5-4B + LoRA v1 (1k records) | 86.5 | 66.5 | 48.6 | 1.09 s |
+| Qwen3.5-4B + LoRA v2 (3.5k records) | 89.9 | 72.5 | 47.7 | 1.11 s |
+| **Qwen3.5-4B + LoRA v3 (+1.7k records)** | **90.1** | **73.9** | **48.0** | 1.16 s |
+
+**v3 breakdown by document type:** email `90.1`, invoice `86.4`, call `81.9`, bank statement `61.5`, meeting `15.6`.
+
+**Weights on Hugging Face:** [v3](https://huggingface.co/shreyakommuri/sys1-extract-qwen3.5-4b-v3) · [v2](https://huggingface.co/shreyakommuri/sys1-extract-qwen3.5-4b-v2) · [v1](https://huggingface.co/shreyakommuri/sys1-extract-qwen3.5-4b-v1)
+
+## Error Analysis & Engineering Trade-offs
+
+* **Single-pass arithmetic bottlenecks extraction:** Classifying errors after v1 showed that literal value copying was near 100%, whereas aggregations (sums and counts over 30–100 statement rows) were only 0–8% accurate. With reasoning disabled, the model has to aggregate dozens of rows in a single pass, which looks like a structural limit rather than only a data-volume issue.
+* **Intermediate evidence fields improve list/aggregation grounding:** Roughly 40% of training schemas require extracting supporting rows (e.g., matching UPI transactions) alongside derived totals. On held-out synthetic statements, list accuracy improved from 57% (v1) to 74% (v2).
+* **Post-training beats larger zero-shot baselines here:** Fine-tuned `Qwen3.5-4B` outperformed zero-shot `Qwen3-8B` and `Nemotron-Nano-9B-v2` across modalities while keeping latency lower.
+* **4B + MTP beats downsizing to 2B:** `Qwen3.5-2B` + LoRA cut latency by ~0.6 s per request but dropped ~8 accuracy points. Keeping the 4B model and enabling Multi-Token Prediction (MTP) speculative decoding with 2 draft tokens reduced median latency from `1.11 s` to `0.59 s` (max from `2.70 s` to `1.11 s`) with no accuracy loss.
+
+## Synthetic Data & Schema Design
+
+Generators in `gen/` construct both the source document and the target JSON from shared structured state, so derived fields (line totals, GST splits, filtered sums, counts above thresholds, post-edit order states) are exact by construction. Schemas vary casing (`snake_case` vs. `camelCase`), field synonyms, nesting structure, and field descriptions to prevent brittle schema memorization, and every output is validated against its schema.
+
+| Module | Variants / Scope | Target Fields |
+| --- | --- | --- |
+| `gen/invoice.py` | 5 layouts (classic GST, ledger, modern, split tax, itemised) | Line items, GST splits, filtered totals, balance/amount due |
+| `gen/statement.py` | 4 layouts (narration table, debit/credit cols, Dr/Cr amounts, passbook) | UPI/ATM totals, threshold counts, max debit, masked accounts |
+| `gen/payslip.py` | 3 layouts | Earnings, deductions, LOP days, derived gross/net pay |
+| `gen/email.py` | Multi-turn order threads | Final order state, cancelled/modified items, price updates |
+| `gen/call.py` | Order and support transcripts | Added/dropped items, issues/complaints, participants |
+
+## Training & Serving Implementation
+
+* **LoRA configuration:** Rank `r=32`, `alpha=64` across all language-model projections (attention, linear attention `in_proj_*` / `out_proj`, and MLP), totaling ~65M trainable parameters (~1.4% of model weights).
+* **Objective & schedule:** Assistant/JSON-only loss (prompt tokens masked), AdamW, cosine LR schedule, micro-batch size 1 with 8 gradient-accumulation steps in `bf16`.
+  * **v1:** 1k records, 2 epochs.
+  * **v2:** 3.5k records, 2 epochs, `lr=1e-4`.
+  * **v3:** Continued from v2 for 1 epoch at `lr=5e-5` on 1.7k additional records (payslips, statements, and replay).
+* **Checkpoint integrity & MTP support:** Adapters are merged into base weights post-training. Because `transformers` drops Qwen3.5's 15 `mtp.*` tensors during save, `train_modal.py` restores them from the base checkpoint and then checks tensor key parity against the base model (`738/738` tensors), so vLLM loads checkpoints with MTP available.
+* **Serving:** `vllm serve` with `--speculative-config '{"method":"qwen3_next_mtp","num_speculative_tokens":2}'` enables MTP decoding. The published chat template defaults to thinking off, since the model was trained without reasoning.
+
+## Setup & Reproduction
+
+Prerequisites: Python 3.12, a configured [Modal](https://modal.com) account, and a Hugging Face token (for uploading checkpoints).
+
+```bash
+pip install -r requirements.txt
+modal setup
+python download_data.py  # downloads evaluation dataset into data/
+```
+
+Run the pipeline end-to-end (use `spawn.py` and `poll.py` for detached execution on deployed Modal apps so long jobs survive laptop sleep):
+
+```bash
+# 1. Generate deterministic train/val splits and sync to Modal volume
+python build_data.py v2 invoice=1100 statement=1100 email=650 call=650 --val 60
+modal volume put extract-runs data/train_v2.jsonl /data/train_v2.jsonl
+modal volume put extract-runs data/val_v2.jsonl /data/val_v2.jsonl
+
+# 2. Train LoRA checkpoint (~95 min on an RTX PRO 6000)
+modal run train_modal.py::main --run-name lora_v2 --train-file data/train_v2.jsonl --epochs 2
+
+# 3. Evaluate via vLLM and score locally with SOB + list accuracy breakdown
+modal run baseline_modal.py --models /runs/ckpt/lora_v2 --extra data/val_v2.jsonl
+modal volume get extract-runs baseline_runs_ckpt_lora_v2.json runs/lora_v2.json
+python score.py runs/lora_v2.json
+python listacc.py runs/lora_v2.json
+```
+
+## Repository Layout
+
+```
+gen/                Synthetic document + ground-truth generators (common.py builds schemas)
+build_data.py       Seeded train/validation JSONL builder
+download_data.py    Downloads the 130-record evaluation set into data/
+train_modal.py      LoRA SFT, weight merge, MTP tensor restoration, and key verification
+baseline_modal.py   vLLM inference runner (zero-shot and fine-tuned checkpoints)
+score.py            SOB scorer wrapper with error-category breakdown
+listacc.py          List vs. scalar field accuracy evaluation on synthetic validation sets
+upload_modal.py     Checkpoint uploader for Hugging Face Hub
+spawn.py, poll.py   Detached Modal job launcher and status poller
+sob/                SOB scorer (evaluate.py, MIT license, from JigsawStack/sob)
+```
+
+## Known Limitations & Roadmap
+
+* **Text-only inputs today:** "Image" and "audio" reflect dataset splits (OCR text and transcripts); real OCR and ASR stages are not yet integrated.
+* **Synthetic validation bias:** Held-out synthetic splits share generators with training data, making the 130-record benchmark the primary indicator of generalization.
+* **Statement arithmetic & meeting evaluation gaps:** Bank statement totals remain at 61.5%, and meeting transcripts score 15.6%, largely due to exact-match scoring against free-text paraphrases. One long meeting transcript still produces a repeating list that hits the 2,048-token cap.
+
+**Planned next steps:**
+
+* Render synthetic documents to images and run real OCR to model OCR noise.
+* Incorporate verifiable ground truth from public datasets (e.g., CORD, SROIE, DocILE, AMI).
+* Add adversarial/unseen layouts and targeted hard negatives for statement aggregations (near-duplicate rows, look-alike transactions, and multi-aggregate queries over a single statement).
