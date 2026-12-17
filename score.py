@@ -31,10 +31,12 @@ def load_gold():
             r["_modality"] = mod
             gold[r["record_id"]] = r
     import glob
-    for f in glob.glob(str(HERE / "data/val_*.jsonl")):
+    cat2mod = {"email": "text", "invoice": "image", "statement": "image", "payslip": "image", "receipt": "image",
+               "call": "audio"}
+    for f in glob.glob(str(HERE / "data/val_*.jsonl")) + glob.glob(str(HERE / "data/real/*.jsonl")):
         for line in open(f):
             r = json.loads(line)
-            r["_modality"] = {"email": "text", "invoice": "image", "statement": "image", "payslip": "image", "call": "audio"}[r["source_category"]]
+            r["_modality"] = cat2mod[r["source_category"]]
             gold[r["record_id"]] = r
     return gold
 
@@ -56,6 +58,10 @@ def field_descs(schema, prefix=""):
 def wild(path):
     import re
     return re.sub(r"\[\d+\]", "[*]", path)
+
+
+def base(mod):
+    return mod.rsplit("-", 1)[-1]
 
 
 def parse(raw):
@@ -84,7 +90,8 @@ def main(paths):
                                                            "validated_output", "candidate_response", "record_id", "_modality")}
             meta.update({"record_id": g["record_id"], "model_id": mid,
                          "difficulty": g.get("question_difficulty") or g.get("schema_complexity")})
-            gkey = ("syn-" if res["record_id"].startswith("syn-") else "") + res["modality"]
+            # synthetic validation and real held-out test sets are scored separately from the main eval
+            gkey = next((p for p in ("syn-", "real-") if res["record_id"].startswith(p)), "") + res["modality"]
             by_mod[gkey].append({
                 "metadata": json.loads(json.dumps(meta, default=str)),
                 "input": {"context": g["context"], "question": g["question"], "json_schema": schema},
@@ -111,7 +118,7 @@ def main(paths):
                 buckets[b] += 1
                 bucket_by_mod[gkey][b] += 1
 
-        print(f"\n===== {mid}  (batch {run['batch_s']:.0f}s for 130; load {run['load_s']:.0f}s)")
+        print(f"\n===== {mid}  (batch {run['batch_s']:.0f}s for {len(run['results'])}; load {run['load_s']:.0f}s)")
         lats = sorted(x["sec"] for x in run["latency"])
         pct = lambda q: lats[min(len(lats) - 1, int(q * len(lats)))]
         print(f"single-request latency (n={len(lats)}): p50 {pct(.5):.2f}s  p95 {pct(.95):.2f}s  "
@@ -124,27 +131,28 @@ def main(paths):
             f = outdir / f"response_{slug}_{mod}.jsonl"
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
-            subprocess.run([sys.executable, str(HERE / "sob/evaluate.py"), str(f), "--modality", mod.replace("syn-", ""),
+            subprocess.run([sys.executable, str(HERE / "sob/evaluate.py"), str(f), "--modality", base(mod),
                             "--output-root", str(outdir / "sob_eval"), "--bootstrap-samples", "50"],
                            check=True, capture_output=True, cwd=HERE / "sob")
             stem = f.stem.removeprefix("response_")
             for sfx in ("_audio", "_image"):
-                if stem.endswith(sfx) and mod.replace("syn-", "") == sfx[1:]:
+                if stem.endswith(sfx) and base(mod) == sfx[1:]:
                     stem = stem[: -len(sfx)]
-            summ = json.loads((outdir / "sob_eval" / mod.replace("syn-", "") / stem.split("/")[-1] / "eval_summary.json").read_text())
+            summ = json.loads((outdir / "sob_eval" / base(mod) / stem.split("/")[-1] / "eval_summary.json").read_text())
             m = {k: v["mean"] for k, v in summ["summary"]["overall_weighted"]["metrics"].items()}
             ov = sum(m[k] for k in METRICS) / len(METRICS)
             allrows.append((mod, m, ov))
             print(f"{mod:8s} " + " ".join(f"{m[k]*100:10.1f}" for k in METRICS) + f"  {ov*100:8.1f}")
         # Per document type. Token F1 sits next to exact match because free-text fields
         # (meetings especially) get zero EM for correct paraphrases.
-        cat_of = {r: gold[r].get("source_category", "?") for r in (x["record_id"] for x in run["results"])}
+        cat_of = {r: gold[r]["source_dataset"] if r.startswith("real-") else gold[r].get("source_category", "?")
+                  for r in (x["record_id"] for x in run["results"])}
         per_cat = defaultdict(lambda: [0, 0.0, 0.0])
         for rec_file in outdir.glob("sob_eval/*/*/eval_records.jsonl"):
-            syn = "syn-" in rec_file.parent.name
+            pre = next((p for p in ("syn-", "real-") if p in rec_file.parent.name), "")
             for line in rec_file.read_text().splitlines():
                 r = json.loads(line)
-                c = per_cat[("syn-" if syn else "") + cat_of.get(r["record_id"], "?")]
+                c = per_cat[pre + cat_of.get(r["record_id"], "?")]
                 c[0] += 1; c[1] += r["leaf_value_em"]; c[2] += r["value_token_f1"]
         print(f"{'category':16s} {'n':>4s} {'value_em':>9s} {'token_f1':>9s}")
         for cat, (n, em, f1) in sorted(per_cat.items()):

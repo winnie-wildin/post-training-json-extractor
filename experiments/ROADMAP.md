@@ -25,12 +25,16 @@ Answer "why not just call an API?" on the same 130 records and the same scorer.
   cost and latency.
 - It's inference only, so the API calls for 130 records cost little.
 
-## Phase 1: a real held-out test set (blocks the data-mix axis)
+## Phase 1: a real held-out test set (receipts done: SROIE + CORD via `build_testsets.py`; meetings pending)
 The current 130 records are the only non-synthetic evaluation. A second, real, out-of-distribution test set is
 needed before the data-mixture results mean anything.
 - Candidates: SROIE (receipt OCR text plus company / date / address / total), CORD (receipt OCR plus line items and
   totals), and AMI (real meetings with human summaries and action items).
 - Fix the schemas and labels for these test sets once, and never train on them.
+- First finding: v3 is worse than the base model on SROIE (54.3 vs 80.5 EM) because it rewrites every date to ISO
+  despite "exactly as printed". Synthetic training data must vary date-format instructions.
+- AMI is not used yet: the main eval's 15 meetings already come from AMI, so a meeting test set needs a different
+  source (or AMI meetings that are provably not in the eval).
 - Limitation: there's no public dataset of real Indian bank statements with labels. Statement aggregation will keep
   being measured on the 35 evaluation statements plus synthetic data.
 
@@ -63,8 +67,9 @@ Hypothesis: the model is good at finding rows and bad at adding them up, so let 
 - `infer-single`: the current single JSON pass (baseline).
 - `infer-evidence`: an extra schema field listing the matching rows, generated before the total. Guided decoding
   generates fields in schema order, so the list acts as a scratchpad inside the JSON.
-- `infer-hybrid`: the model extracts normalised rows, and Python computes the totals. **Run this first.** It
-  needs no training and goes straight at the weakest category (bank statements, 61.5).
+- `infer-hybrid`: the model extracts normalised rows, and Python computes the totals. **Done**: statements 61.5 → 71.3,
+  but 58.6 s per statement. The limit is now dropped rows in pass 1 (see RESULTS.md). Next: per-page row extraction
+  in parallel, and a dropped-row check.
 - Report accuracy and p95 latency for each. Note that evidence and hybrid change the output contract, so they are a
   production comparison, not a drop-in replacement for the benchmark setting.
 
@@ -91,8 +96,8 @@ Hypothesis: the model is good at finding rows and bad at adding them up, so let 
 
 ## Order
 1. ~~Phase 0.5: API baselines, cost per 1k documents, accuracy-vs-cost chart.~~ Done.
-2. Axis C `infer-hybrid` on bank statements (inference only), then the other Axis C variants.
-3. Phase 1 test set, which is cheap and needs no GPU.
+2. ~~Axis C `infer-hybrid` on bank statements.~~ Done (+9.8 on statements, slow). Per-page rows next.
+3. ~~Phase 1 receipt test sets.~~ Done. Fix the date-format regression in the next data mix.
 4. Axis B smoke test, then Axis A, running in parallel on Modal.
 5. Phase 3: public benchmarks and the long-context test first (inference only), then distilled data, 2B/4B training
    and packaging.

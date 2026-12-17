@@ -38,7 +38,8 @@ SYSTEM_PROMPT = (
 VL_MODELS = ("Qwen/Qwen3.5", "numind/NuExtract", "/runs/ckpt")
 
 
-CAT2MOD = {"email": "text", "invoice": "image", "statement": "image", "payslip": "image", "call": "audio", "meeting": "audio"}
+CAT2MOD = {"email": "text", "invoice": "image", "statement": "image", "payslip": "image", "receipt": "image",
+           "call": "audio", "meeting": "audio"}
 
 
 def load_records(extra: str = ""):
@@ -53,8 +54,8 @@ def load_records(extra: str = ""):
         for r in pd.read_parquet(path).to_dict("records"):
             r["_modality"] = cfg
             recs.append(r)
-    if extra:
-        for line in open(f"/runs/{extra}"):
+    for path in filter(None, extra.split(",")):  # comma-separated extra JSONL files on the runs volume
+        for line in open(f"/runs/{path.strip()}"):
             r = json.loads(line)
             r["_modality"] = CAT2MOD[r["source_category"]]
             recs.append(r)
@@ -132,13 +133,13 @@ def run_model(model_id: str, n_latency: int = 0, extra: str = "", spec: int = 0)
 
 
 @app.local_entrypoint()
-def main(models: str, extra: str = ""):
+def main(models: str, extra: str = "", n_latency: int = 0):
     ids = [m.strip() for m in models.split(",") if m.strip()]
     out_dir = HERE / "runs"
     out_dir.mkdir(exist_ok=True)
     # single model -> .remote so `modal run --detach` keeps it alive if this client disconnects
-    it = [run_model.remote(ids[0], extra=extra)] if len(ids) == 1 else \
-        run_model.map(ids, kwargs={"extra": extra}, return_exceptions=True)
+    kw = {"extra": extra, "n_latency": n_latency}
+    it = [run_model.remote(ids[0], **kw)] if len(ids) == 1 else run_model.map(ids, kwargs=kw, return_exceptions=True)
     for res in it:
         if isinstance(res, Exception):
             print("FAILED:", repr(res)[:2000])

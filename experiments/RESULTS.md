@@ -25,3 +25,37 @@ Columns:
 | `api-glm-5.2` | sft-v3 | - | API, no reasoning, strict JSON schema | 89.5 | 68.4 | 55.1 | 54.2 | 24.0 / 45.9 | 1.40 s | - | $3.56 | OpenRouter, 8 concurrent |
 | `api-gpt-6-luna` | sft-v3 | - | API, no reasoning, strict JSON schema | 89.4 | 71.6 | 52.2 | 58.0 | 17.5 / 38.2 | 1.57 s | - | $0.70 | level with v3 on mean accuracy |
 | `api-gpt-6.2-sol` | sft-v3 | - | API, default reasoning | 100 | 96.7 | 56.4 | 95.8 | 17.3 / 33.1 | 4.75 s | 18.28 s | $17.96 | reasoning solves statement totals |
+| `infer-hybrid` | sft-v3 | - | v3, pass 1 lists rows, code computes figures, pass 2 fills schema (statements only) | 90.1 | 78.8 | 48.0 | 71.3 | 14.0 / 28.5 | 58.6 s (statements) | 67.0 s (n=4) | ~$5.3 per 1k statements | +9.8 on statements; pass 1 writes ~7.6k tokens per statement |
+
+`infer-hybrid` notes (`hybrid_modal.py`):
+- Of the 280 computed statement fields, pass 2 copied the code-computed figure correctly in all but 5. The other 112
+  errors were already wrong in the figure sheet, so the limit is now pass-1 row extraction, not arithmetic.
+- The balance check repaired ~27 rows per statement (mostly the debit/credit side). It cannot see a dropped or merged
+  row: the repair folds that amount into the neighbouring row, which keeps the balance chain intact but breaks counts
+  and per-category sums (non-UPI debits 9%, ATM totals 11-38%).
+- Latency is the cost: 58.6 s median per statement on one GPU, because the whole table is generated as JSON
+  (~7.6k output tokens). Next: extract rows per page in parallel, and flag dropped rows by comparing the row count
+  with the printed date lines.
+
+## Real held-out test sets (Phase 1)
+
+Built by `build_testsets.py` from public datasets, using each dataset's own OCR text lines (text-only, like the main
+eval). Never used for training. Scores are per-record mean leaf value EM / value token F1 from `score.py`.
+
+- `sroie`: SROIE 2019 test split, 347 scanned receipts (Malaysia). Fields: company, date (as printed), address, total.
+  The address labels have inconsistent spacing around commas, so address EM understates both models; token F1 is the
+  fairer number there.
+- `cord`: CORD v2 test split, 100 receipts (Indonesia). Fields: item lines (name, quantity, price), subtotal, tax,
+  service charge, total, cash, change.
+
+| Run ID | Compared to | sroie EM / F1 | cord EM / F1 | p50 | Notes |
+|---|---|---|---|---|---|
+| `real-zs-qwen3.5-4b` | - | 80.5 / 95.6 | 63.3 / 63.5 | 0.71 s | anchor |
+| `real-sft-v3` | real-zs-qwen3.5-4b | 54.3 / 89.1 | 76.3 / 74.9 | 0.63 s | better on item lines, worse on SROIE |
+
+SROIE per field (exact match), v3 vs base: company 88 vs 86, **date 5 vs 97**, address 43 vs 50, total 81 vs 89.
+- v3 rewrites every date to ISO (`15/01/2019` → `2019-01-15`) even though the schema says "exactly as printed", and
+  sometimes reads it as month/day. Every date in the synthetic training data was ISO, so the model learned to ignore
+  date-format instructions. Fix: vary date-format instructions in the training schemas (as printed / ISO / other).
+- v3 sometimes returns the cash tendered instead of the total. The training receipts/invoices rarely carry a
+  cash/change block next to the total.

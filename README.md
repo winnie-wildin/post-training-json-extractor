@@ -41,6 +41,21 @@ Same prompt, same 130 records, same scorer, called through OpenRouter with stric
 * No model does well on meetings, including the reasoning one.
 * MTP speculative decoding cuts single-request latency but did not change batched throughput in this setup (130 records: ~33 s without MTP, 36 s with), so it does not lower cost per document.
 
+### Letting code do the totals
+
+`hybrid_modal.py` splits bank statements into two passes: v3 lists every transaction row as JSON, Python checks the rows against the running balance and computes the figures (sums, counts over thresholds, per-month totals, extremes), and v3 then fills the original schema with those figures added to the context. Statement accuracy goes from 61.5 to 71.3 with no retraining. Almost every remaining error is a dropped or merged row in pass 1, not arithmetic. The catch is latency: generating the whole table takes about 58 s per statement on one GPU.
+
+### Real held-out receipts
+
+`build_testsets.py` builds two test sets that are never trained on, from the public SROIE 2019 (347 receipts) and CORD v2 (100 receipts) test splits, using their OCR text.
+
+| Model | SROIE (EM / token F1) | CORD (EM / token F1) |
+| --- | --- | --- |
+| Qwen3.5-4B (zero-shot) | 80.5 / 95.6 | 63.3 / 63.5 |
+| Qwen3.5-4B + LoRA v3 | 54.3 / 89.1 | 76.3 / 74.9 |
+
+v3 is better on CORD's item lines but worse on SROIE, almost entirely because it rewrites dates to ISO (date accuracy 5% vs 97%) even when the schema asks for the date as printed. Every date in the synthetic training data is ISO, so this is a training-data gap that the next data mix has to fix.
+
 ## Error Analysis & Engineering Trade-offs
 
 * **Single-pass arithmetic bottlenecks extraction:** Classifying errors after v1 showed that literal value copying was near 100%, whereas aggregations (sums and counts over 30–100 statement rows) were only 0–8% accurate. With reasoning disabled, the model has to aggregate dozens of rows in a single pass, which looks like a structural limit rather than only a data-volume issue.
@@ -101,6 +116,13 @@ python listacc.py runs/lora_v2.json
 OPENROUTER_API_KEY=... python api_eval.py openai/gpt-6-luna --reasoning none
 python score.py runs/api_openai_gpt-6-luna_none.json
 python plot_cost.py
+
+# 5. Optional: real held-out receipts and the two-pass statement run
+python build_testsets.py
+modal volume put extract-runs data/real/sroie.jsonl /real/sroie.jsonl
+modal volume put extract-runs data/real/cord.jsonl /real/cord.jsonl
+modal run baseline_modal.py --models /runs/ckpt/lora_v3 --extra real/sroie.jsonl,real/cord.jsonl --n-latency 40
+modal run hybrid_modal.py --model /runs/ckpt/lora_v3 --base-run runs/lora_v3.json
 ```
 
 ## Repository Layout
@@ -116,6 +138,8 @@ listacc.py          List vs. scalar field accuracy evaluation on synthetic valid
 upload_modal.py     Checkpoint uploader for Hugging Face Hub
 api_eval.py         Same eval through OpenRouter (API baselines, reported cost)
 plot_cost.py        Builds assets/accuracy_vs_cost.png from eval/*/summary.json
+hybrid_modal.py     Two-pass statement extraction: model lists rows, code computes the figures
+build_testsets.py   Builds the real held-out receipt test sets (SROIE, CORD) into data/real/
 spawn.py, poll.py   Detached Modal job launcher and status poller
 sob/                SOB scorer (evaluate.py, MIT license, from JigsawStack/sob)
 experiments/        RESULTS.md (run log, one row per run) and ROADMAP.md (planned ablations)
