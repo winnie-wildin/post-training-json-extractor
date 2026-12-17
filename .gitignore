@@ -7,3 +7,4 @@ runs/
 eval/
 *.log
 .DS_Store
+docs/resources/private/

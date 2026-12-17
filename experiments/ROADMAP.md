@@ -31,8 +31,13 @@ and rare layouts.
 
 ### Axis B: RL with verifiable rewards (GRPO on top of `sft-v3`)
 Hypothesis: SFT teaches the format, while a reward on exact values pushes the many-row aggregates.
-- Reward = schema valid (gate) × mean leaf exact match. For list fields, add row recall. The checks are the
-  generators' own Python ground truth.
+- Go/no-go first: sample 8 answers per prompt from `sft-v3` at temperature 1 on statement aggregates. If the
+  rewards in a group are all the same, GRPO gets no signal from it, so measure how often groups differ.
+- Reward = mean leaf exact match. For list fields, use row F1, not recall, which is gamed by listing every row. A
+  schema-valid gate is kept only as a safety check, since guided decoding already forces valid JSON. The checks are
+  the generators' own Python ground truth.
+- Log the share of all-same groups, truncation rate, output length, and sampler-vs-trainer KL. Rollout cap = 2,048,
+  same as evaluation.
 - Train on generated statements and invoices with fresh seeds. The 130-record evaluation set is never a reward source.
 - Watch for reward hacking: report evaluation accuracy, not just reward curves.
 - Smoke test first: Qwen3.5's hybrid attention under TRL plus vLLM rollouts must load, generate and update on a tiny
