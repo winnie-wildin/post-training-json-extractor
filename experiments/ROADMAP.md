@@ -1,5 +1,8 @@
 # Roadmap
 
+Goal: a small, fast, general-purpose JSON extractor that runs locally (one GPU or a laptop) and holds up on public
+benchmarks, long documents and schemas it has never seen.
+
 Everything happens on `main`. The experiments run as parallel Modal jobs against the `sft-v3` anchor, and each one
 gets a run ID and a row in `RESULTS.md`. Shared code (generators, eval, serving) changes through short-lived
 branches merged quickly. I use `git worktree` only when I'm editing code in two places at the same time.
@@ -58,8 +61,25 @@ Hypothesis: the model is good at finding rows and bad at adding them up, so let 
 - Meetings: token F1 is only 28.5%, so the low score is not just strict matching penalising correct paraphrases.
   First look at the wrong answers by hand. Add an LLM judge only if a gap between exact match and meaning remains.
 
+## Phase 3: generalisation and usability
+- **Broader documents and schemas.** Today's generators cover five business document types. Add verified distilled
+  data over many public document types (receipts, forms, resumes, contracts, reports). Keep only labels that pass code
+  checks: values appear in the source, totals add up, dates parse.
+- **Public benchmarks.** Evaluate on SOB (evaluation only), CORD, SROIE and DocILE alongside the 130-record set, with
+  same-size and larger open models as baselines on the same harness.
+- **Long context.** A stress test at 4k / 8k / 16k / 32k input tokens, tracking accuracy, latency and runaway rate.
+- **Model size.** The same pipeline at 2B and 4B, with an accuracy-vs-latency comparison.
+- **Image input.** Train the vision path so a document image goes straight to JSON, without a separate OCR step.
+- **Packaging.**
+  - Model card with a copy-paste vLLM command (MTP on).
+  - Outlines and Pydantic examples.
+  - GGUF builds with their accuracy measured.
+  - A hosted demo that highlights where each value came from in the document.
+
 ## Order
 1. Phase 1 test set, which is cheap and needs no GPU.
 2. Axis C, which is inference only and cheap.
 3. Axis B smoke test, then Axis A, running in parallel on Modal.
-4. Any cleanup into a modular `training/` / `evaluation/` layout once an RL training script exists.
+4. Phase 3: public benchmarks and the long-context test first (inference only), then distilled data, 2B/4B training
+   and packaging.
+5. Any cleanup into a modular `training/` / `evaluation/` layout once an RL training script exists.
