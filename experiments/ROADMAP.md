@@ -13,7 +13,7 @@ branches merged quickly. I use `git worktree` only when I'm editing code in two 
 - Training writes `run_config.json` next to each checkpoint.
 - `RESULTS.md` is the single results log.
 
-## Phase 0.5: API baselines and cost (next)
+## Phase 0.5: API baselines and cost (done: GLM-5.2, GPT-6 Luna, GPT-6.2 Sol; see RESULTS.md and the README chart)
 Answer "why not just call an API?" on the same 130 records and the same scorer.
 - **Baselines**: one cheap API tier (a mini/flash-class model or GLM 5.2) and one frontier model, both in their native
   structured-output / JSON-schema mode.
@@ -90,7 +90,7 @@ Hypothesis: the model is good at finding rows and bad at adding them up, so let 
   - A hosted demo that highlights where each value came from in the document.
 
 ## Order
-1. Phase 0.5: API baselines, cost per 1k documents, accuracy-vs-cost chart.
+1. ~~Phase 0.5: API baselines, cost per 1k documents, accuracy-vs-cost chart.~~ Done.
 2. Axis C `infer-hybrid` on bank statements (inference only), then the other Axis C variants.
 3. Phase 1 test set, which is cheap and needs no GPU.
 4. Axis B smoke test, then Axis A, running in parallel on Modal.
