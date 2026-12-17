@@ -168,6 +168,12 @@ def train(run_name: str, train_path: str, base: str = "Qwen/Qwen3.5-4B", epochs:
     AutoProcessor.from_pretrained(base).save_pretrained(str(out_dir))
     tok.save_pretrained(str(out_dir))
     print("mtp tensors added:", add_mtp(out_dir, base))
+    # Record exactly what produced this checkpoint, so results can be traced back to a recipe.
+    (out_dir / "run_config.json").write_text(json.dumps({
+        "run_name": run_name, "train_path": train_path, "base": base, "init": init or base,
+        "epochs": epochs, "lr": lr, "rank": rank, "alpha": 2 * rank, "grad_accum": grad_accum,
+        "max_len": max_len, "n_train_examples": len(examples), "n_records": len(recs),
+        "steps": total_steps, "train_seconds": round(time.time() - t0)}, indent=2))
     # sanity: saved tensor names must match the base checkpoint (what vLLM expects)
     from huggingface_hub import hf_hub_download
     base_keys = set(json.load(open(hf_hub_download(base, "model.safetensors.index.json")))["weight_map"])

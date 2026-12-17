@@ -113,7 +113,9 @@ def main(paths):
 
         print(f"\n===== {mid}  (batch {run['batch_s']:.0f}s for 130; load {run['load_s']:.0f}s)")
         lats = sorted(x["sec"] for x in run["latency"])
-        print(f"single-request latency: median {lats[len(lats)//2]:.2f}s  p90 {lats[int(len(lats)*.9)]:.2f}s  max {lats[-1]:.2f}s")
+        pct = lambda q: lats[min(len(lats) - 1, int(q * len(lats)))]
+        print(f"single-request latency (n={len(lats)}): p50 {pct(.5):.2f}s  p95 {pct(.95):.2f}s  "
+              f"p99 {pct(.99):.2f}s  max {lats[-1]:.2f}s")
         trunc = sum(r["finish"] != "stop" for r in run["results"])
         print(f"truncated outputs: {trunc}")
         print(f"{'modality':8s} " + " ".join(f"{m[:10]:>10s}" for m in METRICS) + "  overall6")
@@ -134,6 +136,23 @@ def main(paths):
             ov = sum(m[k] for k in METRICS) / len(METRICS)
             allrows.append((mod, m, ov))
             print(f"{mod:8s} " + " ".join(f"{m[k]*100:10.1f}" for k in METRICS) + f"  {ov*100:8.1f}")
+        # Per document type. Token F1 sits next to exact match because free-text fields
+        # (meetings especially) get zero EM for correct paraphrases.
+        cat_of = {r: gold[r].get("source_category", "?") for r in (x["record_id"] for x in run["results"])}
+        per_cat = defaultdict(lambda: [0, 0.0, 0.0])
+        for rec_file in outdir.glob("sob_eval/*/*/eval_records.jsonl"):
+            syn = "syn-" in rec_file.parent.name
+            for line in rec_file.read_text().splitlines():
+                r = json.loads(line)
+                c = per_cat[("syn-" if syn else "") + cat_of.get(r["record_id"], "?")]
+                c[0] += 1; c[1] += r["leaf_value_em"]; c[2] += r["value_token_f1"]
+        print(f"{'category':16s} {'n':>4s} {'value_em':>9s} {'token_f1':>9s}")
+        for cat, (n, em, f1) in sorted(per_cat.items()):
+            print(f"{cat:16s} {n:4d} {em/n*100:9.1f} {f1/n*100:9.1f}")
+        summary = {"model_id": mid, "latency": {"p50": pct(.5), "p95": pct(.95), "p99": pct(.99), "max": lats[-1], "n": len(lats)},
+                   "truncated": trunc, "modality": {mod: {**m, "overall6": ov} for mod, m, ov in allrows},
+                   "category": {c: {"n": n, "value_em": em / n, "token_f1": f1 / n} for c, (n, em, f1) in per_cat.items()}}
+        (outdir / "summary.json").write_text(json.dumps(summary, indent=2))
         tot = sum(buckets.values())
         print("leaf buckets (all):", {k: f"{v} ({v/tot:.0%})" for k, v in buckets.most_common()})
         for mod, c in bucket_by_mod.items():

@@ -93,6 +93,7 @@ listacc.py          List vs. scalar field accuracy evaluation on synthetic valid
 upload_modal.py     Checkpoint uploader for Hugging Face Hub
 spawn.py, poll.py   Detached Modal job launcher and status poller
 sob/                SOB scorer (evaluate.py, MIT license, from JigsawStack/sob)
+experiments/        RESULTS.md (run log, one row per run) and ROADMAP.md (planned ablations)
 ```
 
 ## Known Limitations & Roadmap

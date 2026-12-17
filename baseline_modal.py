@@ -71,7 +71,7 @@ def user_msg(r, schema):
 
 
 @app.function(image=image, gpu="RTX-PRO-6000", timeout=1500, volumes={"/root/.cache/huggingface": hf_cache, "/runs": runs_vol})
-def run_model(model_id: str, n_latency: int = 20, extra: str = "", spec: int = 0):
+def run_model(model_id: str, n_latency: int = 0, extra: str = "", spec: int = 0):
     from vllm import LLM, SamplingParams
     from vllm.sampling_params import StructuredOutputsParams
 
@@ -107,7 +107,9 @@ def run_model(model_id: str, n_latency: int = 20, extra: str = "", spec: int = 0
 
     # Single-request latency (sequential, one at a time) on a spread of records
     lat = []
-    idx = list(range(0, len(recs), max(1, len(recs) // n_latency)))[:n_latency]
+    # Sequential single requests; 0 = every record, which gives usable p95/p99.
+    n = n_latency or len(recs)
+    idx = list(range(0, len(recs), max(1, len(recs) // n)))[:n]
     for i in idx:
         s = time.time()
         llm.generate([prompts[i]], sampling_params=[params[i]], use_tqdm=False)
