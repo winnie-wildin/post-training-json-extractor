@@ -6,6 +6,8 @@ The repo implements an end-to-end iteration loop: deterministic synthetic data g
 
 ## Summary Results
 
+![Accuracy vs cost per 1,000 documents](assets/accuracy_vs_cost.png)
+
 Exact leaf-level JSON value accuracy on [`interfaze-ai/system-one-extraction`](https://huggingface.co/datasets/interfaze-ai/system-one-extraction) (130 records: 30 emails as text; 35 invoices and 35 bank statements as OCR text; 15 phone calls and 15 meetings as transcripts). Evaluated with vLLM 0.34 on an RTX PRO 6000 using guided JSON decoding, `temperature=0`, and thinking disabled.
 
 | Model / Variant | Text | Image (OCR) | Audio (Transcript) | Median Latency |
@@ -22,6 +24,22 @@ Exact leaf-level JSON value accuracy on [`interfaze-ai/system-one-extraction`](h
 **v3 breakdown by document type:** email `90.1`, invoice `86.4`, call `81.9`, bank statement `61.5`, meeting `15.6`.
 
 **Weights on Hugging Face:** [v3](https://huggingface.co/shreyakommuri/sys1-extract-qwen3.5-4b-v3) · [v2](https://huggingface.co/shreyakommuri/sys1-extract-qwen3.5-4b-v2) · [v1](https://huggingface.co/shreyakommuri/sys1-extract-qwen3.5-4b-v1)
+
+### Against API models
+
+Same prompt, same 130 records, same scorer, called through OpenRouter with strict JSON-schema output. Cost is what OpenRouter reported for the run. Self-hosted cost assumes one RTX PRO 6000 at $3.39/h running full batches, so it is a lower bound for a lightly used server. API latency was measured with 8 concurrent requests over the network, so it is not directly comparable to the single-request local numbers.
+
+| Model | Text | Image (OCR) | Audio (Transcript) | Bank statement | Meeting | Median Latency | Cost / 1k docs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Qwen3.5-4B + LoRA v3 (self-hosted) | 90.1 | 73.9 | 48.0 | 61.5 | 14.0 | 1.16 s | $0.24 |
+| GLM-5.2 (no reasoning) | 89.5 | 68.4 | 55.1 | 54.2 | 24.0 | 1.40 s | $3.56 |
+| GPT-6 Luna (no reasoning) | 89.4 | 71.6 | 52.2 | 58.0 | 17.5 | 1.57 s | $0.70 |
+| GPT-6.2 Sol (default reasoning) | 100 | 96.7 | 56.4 | 95.8 | 17.3 | 4.75 s | $17.96 |
+
+* The fine-tuned 4B model is level with the two non-reasoning API models on mean accuracy at 3–15× lower cost. It is ahead on text and OCR documents and behind on transcripts.
+* The reasoning model solves bank-statement aggregation (95.8 vs 61.5), which supports the view that statement errors come from single-pass arithmetic rather than reading. See the "code does the totals" experiment in `experiments/ROADMAP.md`.
+* No model does well on meetings, including the reasoning one.
+* MTP speculative decoding cuts single-request latency but did not change batched throughput in this setup (130 records: ~33 s without MTP, 36 s with), so it does not lower cost per document.
 
 ## Error Analysis & Engineering Trade-offs
 
@@ -78,6 +96,11 @@ modal run baseline_modal.py --models /runs/ckpt/lora_v2 --extra data/val_v2.json
 modal volume get extract-runs baseline_runs_ckpt_lora_v2.json runs/lora_v2.json
 python score.py runs/lora_v2.json
 python listacc.py runs/lora_v2.json
+
+# 4. Optional: API baseline and the accuracy-vs-cost chart
+OPENROUTER_API_KEY=... python api_eval.py openai/gpt-6-luna --reasoning none
+python score.py runs/api_openai_gpt-6-luna_none.json
+python plot_cost.py
 ```
 
 ## Repository Layout
@@ -91,6 +114,8 @@ baseline_modal.py   vLLM inference runner (zero-shot and fine-tuned checkpoints)
 score.py            SOB scorer wrapper with error-category breakdown
 listacc.py          List vs. scalar field accuracy evaluation on synthetic validation sets
 upload_modal.py     Checkpoint uploader for Hugging Face Hub
+api_eval.py         Same eval through OpenRouter (API baselines, reported cost)
+plot_cost.py        Builds assets/accuracy_vs_cost.png from eval/*/summary.json
 spawn.py, poll.py   Detached Modal job launcher and status poller
 sob/                SOB scorer (evaluate.py, MIT license, from JigsawStack/sob)
 experiments/        RESULTS.md (run log, one row per run) and ROADMAP.md (planned ablations)

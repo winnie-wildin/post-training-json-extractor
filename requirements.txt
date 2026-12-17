@@ -3,3 +3,4 @@ pandas
 pyarrow
 jsonschema
 huggingface_hub
+matplotlib
